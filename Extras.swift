@@ -16,8 +16,19 @@ struct PhotoViewer: View {
     }
 
     var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Button { dismiss() } label: { icon("chevron.left") }
+                Spacer()
+                icon("pencil")               // chỉ để trưng
+                icon("arrow.down.to.line")
+                icon("ellipsis")
+            }
+            .padding(.horizontal, 8)
+            .padding(.top, 8)
+            .opacity(showBars ? 1 : 0)
+            .allowsHitTesting(showBars)
+
             TabView(selection: $current) {
                 ForEach(photos) { m in
                     Group {
@@ -34,35 +45,32 @@ struct PhotoViewer: View {
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
-            .ignoresSafeArea()
 
-            if showBars {
-                VStack {
-                    HStack(spacing: 24) {
-                        Button { dismiss() } label: { Image(systemName: "chevron.left") }
-                        Spacer()
-                        Image(systemName: "pencil")          // chỉ để trưng
-                        Image(systemName: "arrow.down.to.line")
-                        Image(systemName: "ellipsis")
+            HStack {
+                Button("Trả lời") { onReply(current); dismiss() }
+                    .frame(height: 48)
+                Spacer()
+                Menu {
+                    ForEach(["❤️", "😆", "😮", "😢", "😡", "👍"], id: \.self) { e in
+                        Button(e) {
+                            store.toggleReaction(chatID, messageID: current, reactor: reactor, emoji: e)
+                        }
                     }
-                    Spacer()
-                    HStack {
-                        Button("Trả lời") { onReply(current); dismiss() }
-                        Spacer()
-                        Menu {
-                            ForEach(["❤️", "😆", "😮", "😢", "😡", "👍"], id: \.self) { e in
-                                Button(e) {
-                                    store.toggleReaction(chatID, messageID: current, reactor: reactor, emoji: e)
-                                }
-                            }
-                        } label: { Image(systemName: "face.smiling") }
-                    }
-                }
-                .font(.system(size: 21))
-                .foregroundColor(.white)
-                .padding(18)
+                } label: { icon("face.smiling") }
             }
+            .padding(.horizontal, 18)
+            .opacity(showBars ? 1 : 0)
+            .allowsHitTesting(showBars)
         }
+        .foregroundColor(.white)
+        .background(Color.black.ignoresSafeArea())
+    }
+
+    private func icon(_ name: String) -> some View {
+        Image(systemName: name)
+            .font(.system(size: 21))
+            .frame(width: 48, height: 48)
+            .contentShape(Rectangle())
     }
 }
 
@@ -148,6 +156,7 @@ struct PhotoStack: View {
     let photos: [Message]
     let onOpen: (UUID) -> Void
     let onList: () -> Void
+    let onLove: () -> Void
 
     @ViewBuilder
     private func picture(_ m: Message) -> some View {
@@ -161,11 +170,24 @@ struct PhotoStack: View {
     }
 
     var body: some View {
+        stack.overlay(alignment: .bottomTrailing) {
+            let all = Set(photos.flatMap { Array(($0.reactions ?? [:]).values) })
+            if !all.isEmpty {
+                Text(all.sorted().joined())
+                    .font(.system(size: 14)).padding(4)
+                    .background(Capsule().fill(Color(white: 0.2)))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var stack: some View {
         if photos.count < 4 {
             VStack(spacing: -45) {
                 ForEach(Array(photos.enumerated()), id: \.element.id) { i, m in
                     picture(m)
                         .offset(x: i % 2 == 0 ? 22 : -22)
+                        .onTapGesture(count: 2) { onLove() }
                         .onTapGesture { onOpen(m.id) }
                 }
             }
@@ -182,6 +204,7 @@ struct PhotoStack: View {
                 .padding(12)
             }
             .contentShape(Rectangle())
+            .onTapGesture(count: 2) { onLove() }
             .onTapGesture { onList() }
         }
     }
