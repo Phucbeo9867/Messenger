@@ -129,6 +129,8 @@ struct SchedulerView: View {
     @State private var imageFile: String? = nil
     @State private var replyToID: UUID? = nil
     @State private var sendLike = false
+    @State private var reactEmoji: String? = nil
+    @State private var reactTo: UUID? = nil
     @State private var alertText: String? = nil
 
     private func recentMessages(_ c: Chat) -> [Message] {
@@ -185,8 +187,10 @@ struct SchedulerView: View {
                 }
                 TextField("Nội dung tin nhắn (có thể để trống nếu gửi ảnh)", text: $text, axis: .vertical)
                     .lineLimit(2...6)
+                MentionBar(chat: chatID.flatMap { store.chat($0) }, text: $text)
                 ImageAttachPicker(file: $imageFile)
                 Toggle("Gửi cảm xúc nhanh", isOn: $sendLike)
+                ReactionRuleSection(emoji: $reactEmoji, target: $reactTo)
                 DatePicker("Thời gian", selection: $date, in: Date()...,
                            displayedComponents: [.date, .hourAndMinute])
                 Button {
@@ -209,6 +213,7 @@ struct SchedulerView: View {
                                 .font(.headline)
                             Text(s.isLike == true ? "👍 Cảm xúc nhanh"
                                  : (s.imageFile != nil ? (s.text.isEmpty ? "🖼 Ảnh" : s.text + " + 🖼 Ảnh") : s.text))
+                            if let e = s.reactEmoji { Text("Thả cảm xúc " + e).font(.caption) }
                             HStack {
                                 Text(planned[s.id]?.fire ?? s.date,
                                      format: .dateTime.day().month().year().hour().minute().second())
@@ -255,7 +260,7 @@ struct SchedulerView: View {
         }
         let t = text.trimmed
         let attached = imageFile
-        guard !t.isEmpty || attached != nil || sendLike else {
+        guard !t.isEmpty || attached != nil || sendLike || reactEmoji != nil else {
             alertText = "Vui lòng nhập nội dung, chọn ảnh hoặc bật cảm xúc nhanh."
             return
         }
@@ -270,7 +275,9 @@ struct SchedulerView: View {
                 return
             }
             store.addSchedule(chatID: c.id, senderID: sender, text: t, imageFile: attached, date: date,
-                              replyToID: replyToID, isLike: sendLike)
+                              replyToID: replyToID, isLike: sendLike,
+                              reactEmoji: reactEmoji, reactTo: reactTo)
+            reactEmoji = nil
             text = ""
             imageFile = nil
             replyToID = nil
@@ -421,6 +428,8 @@ struct RuleEditor: View {
     @State private var imageFile: String? = nil
     @State private var quoteReply = false
     @State private var sendLike = false
+    @State private var reactEmoji: String? = nil
+    @State private var reactTo: UUID? = nil
     @State private var enabled = true
 
     private var isExisting: Bool {
@@ -436,6 +445,7 @@ struct RuleEditor: View {
                 Section("Người dùng giả trả lời (mỗi dòng một tin nhắn)") {
                     TextEditor(text: $repliesText)
                         .frame(minHeight: 110)
+                    MentionBar(chat: chatID.flatMap { store.chat($0) }, text: $repliesText)
                 }
                 Section("Ảnh gửi kèm (người dùng giả gửi ảnh sau các tin chữ)") {
                     ImageAttachPicker(file: $imageFile)
@@ -454,6 +464,7 @@ struct RuleEditor: View {
                         }
                     }
                     Toggle("Gửi thêm cảm xúc nhanh", isOn: $sendLike)
+                    ReactionRuleSection(emoji: $reactEmoji, target: $reactTo)
                     Toggle("Trả lời trực tiếp (quote) tin nhắn của tôi", isOn: $quoteReply)
                     Toggle("Đang bật", isOn: $enabled)
                 }
@@ -482,10 +493,10 @@ struct RuleEditor: View {
                         store.saveRule(AutoRule(id: ruleID, chatID: chatID, senderID: senderID,
                                                 trigger: trigger.trimmed, replies: lines, enabled: enabled,
                                                 imageFile: imageFile, quoteReply: quoteReply,
-                                                sendLike: sendLike))
+                                                sendLike: sendLike, reactEmoji: reactEmoji, reactTo: reactTo))
                         dismiss()
                     }
-                    .disabled(trigger.trimmed.isEmpty || (repliesText.trimmed.isEmpty && imageFile == nil && !sendLike))
+                    .disabled(trigger.trimmed.isEmpty || (repliesText.trimmed.isEmpty && imageFile == nil && !sendLike && reactEmoji == nil))
                 }
             }
             .onAppear {
@@ -497,6 +508,8 @@ struct RuleEditor: View {
                     imageFile = r.imageFile
                     quoteReply = r.quoteReply == true
                     sendLike = r.sendLike == true
+                    reactEmoji = r.reactEmoji
+                    reactTo = r.reactTo
                     enabled = r.enabled
                 }
             }
