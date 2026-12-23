@@ -559,7 +559,8 @@ struct ChatView: View {
                     }
                     .clipShape(shape)
             } else {
-                Text(m.text)
+                Text(mentionText(m.text, names: chat.kind == .group
+                                 ? store.mentionNames(chat) + [store.data.me.name] : []))
                     .foregroundColor(mine ? themeMineText(chat) : Color.white)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 9)
@@ -576,7 +577,8 @@ struct ChatView: View {
             if photos.count > 1 {
                 PhotoStack(photos: photos,
                            onOpen: { viewing = PhotoTarget(id: $0) },
-                           onList: { if let g = m.group { listing = PhotoTarget(id: g) } })
+                           onList: { if let g = m.group { listing = PhotoTarget(id: g) } },
+                           onLove: { if let l = photos.last { reactTo(l.id, "❤️") } })
             } else {
                 bubbleCore(chat, m, mine, first, last)
             }
@@ -847,6 +849,7 @@ struct ChatView: View {
         let empty = text.trimmed.isEmpty
         let replyTarget: Message? = replying.flatMap { rid in chat.messages.first(where: { $0.id == rid }) }
         return VStack(spacing: 0) {
+            MentionBar(chat: chat, text: $text)
             if let o = replyTarget {
                 replyBanner(chat, o)
             }
