@@ -183,6 +183,8 @@ struct AutoRule: Identifiable, Codable, Equatable {
     var imageFile: String?
     var quoteReply: Bool?
     var sendLike: Bool?
+    var reactEmoji: String? = nil
+    var reactTo: UUID? = nil
 }
 
 struct Schedule: Identifiable, Codable, Equatable {
@@ -196,6 +198,8 @@ struct Schedule: Identifiable, Codable, Equatable {
     var imageFile: String?
     var replyToID: UUID?
     var isLike: Bool?
+    var reactEmoji: String? = nil
+    var reactTo: UUID? = nil
 }
 
 struct PlannedItem {
@@ -813,8 +817,16 @@ final class Store: ObservableObject {
         let image = rule.imageFile
         let quote = rule.quoteReply == true
         let likeToo = rule.sendLike == true
-        if lines.isEmpty && image == nil && !likeToo { return }
+        if lines.isEmpty && image == nil && !likeToo && rule.reactEmoji == nil { return }
         Task { @MainActor in
+            if let e = rule.reactEmoji {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                if let other = rule.reactTo {
+                    self.react(chatID, reactor: replier, emoji: e, target: other)
+                } else {
+                    self.setReaction(chatID, messageID: triggerID, reactor: replier, emoji: e)
+                }
+            }
             for (n, line) in lines.enumerated() {
                 await self.simulateReply(chatID: chatID, senderID: replier, text: line, imageFile: nil,
                                          replyTo: (n == 0 && quote) ? triggerID : nil)
@@ -873,9 +885,11 @@ final class Store: ObservableObject {
     }
 
     func addSchedule(chatID: UUID, senderID: UUID, text: String, imageFile: String?, date: Date,
-                     replyToID: UUID? = nil, isLike: Bool = false) {
+                     replyToID: UUID? = nil, isLike: Bool = false,
+                     reactEmoji: String? = nil, reactTo: UUID? = nil) {
         let base = Store.minuteStart(date)
         let now = Date()
+        let before = data.schedules.count
         if !text.isEmpty {
             data.schedules.append(Schedule(chatID: chatID, senderID: senderID, text: text, date: base,
                                            created: now, replyToID: replyToID))
@@ -887,6 +901,13 @@ final class Store: ObservableObject {
         if isLike {
             data.schedules.append(Schedule(chatID: chatID, senderID: senderID, text: "", date: base,
                                            created: now.addingTimeInterval(0.002), isLike: true))
+        }
+        if let e = reactEmoji {
+            if data.schedules.count == before {
+                data.schedules.append(Schedule(chatID: chatID, senderID: senderID, text: "", date: base, created: now))
+            }
+            data.schedules[before].reactEmoji = e
+            data.schedules[before].reactTo = reactTo
         }
         syncNotifications()
     }
@@ -907,7 +928,7 @@ final class Store: ObservableObject {
             let ordered = group.sorted { ($0.created, $0.id.uuidString) < ($1.created, $1.id.uuidString) }
             var fire = Store.minuteStart(ordered[0].date)
             for (i, s) in ordered.enumerated() {
-                let like = s.isLike == true
+                let like = s.isLike == true || (s.text.isEmpty && s.imageFile == nil)
                 let len = like ? 0 : (s.imageFile != nil ? 1.5 : Store.typingDuration(for: s.text))
                 var start = fire.addingTimeInterval(-len)
                 if i > 0 {
@@ -942,6 +963,7 @@ final class Store: ObservableObject {
                     appendMessage(s.chatID, Message(senderID: s.senderID, text: "", imageFile: f,
                                                     date: item.fire.addingTimeInterval(0.5)))
                 }
+                if let e = s.reactEmoji { react(s.chatID, reactor: s.senderID, emoji: e, target: s.reactTo) }
                 changed = true
             } else if let ts = item.typingStart, ts <= now {
                 typingNow[s.chatID] = s.senderID
@@ -970,6 +992,9 @@ final class Store: ObservableObject {
             guard let c = chat(s.chatID), !c.muted else { continue }
             let sub = c.kind == .group ? "Đến " + title(c) : ""
             var body = s.text.isEmpty ? "Đã gửi một ảnh." : s.text
+            if s.text.isEmpty && s.imageFile == nil, let e = s.reactEmoji {
+                body = "Đã bày tỏ cảm xúc \(e) về một tin nhắn."
+            }
             if s.isLike == true {
                 let q = c.quickEmoji
                 body = (q == likeToken || q.isEmpty) ? "👍" : q
