@@ -424,10 +424,21 @@ final class Store: ObservableObject {
         if changed { save() }
     }
 
+    private let saveQueue = DispatchQueue(label: "appdata.save")
+    private var pendingSave: DispatchWorkItem?
+    private var replyQueue: [UUID: Task<Void, Never>] = [:]
+
     private func save() {
-        if let d = try? JSONEncoder().encode(data) {
-            try? d.write(to: fileURL, options: .atomic)
+        pendingSave?.cancel()
+        let snapshot = data
+        let url = fileURL
+        let work = DispatchWorkItem {
+            if let d = try? JSONEncoder().encode(snapshot) {
+                try? d.write(to: url, options: .atomic)
+            }
         }
+        pendingSave = work
+        saveQueue.asyncAfter(deadline: .now() + 0.4, execute: work)
     }
 
     // MARK: Truy cập
@@ -792,6 +803,52 @@ final class Store: ObservableObject {
 
     // MARK: Tự trả lời
 
+    // Đúng nguyên văn > khác hoa/thường > teencode, không dấu > sai 1 ký tự
+    static func bestRule(_ rules: [AutoRule], for text: String) -> AutoRule? {
+        func clean(_ s: String) -> String {
+            s.precomposedStringWithCanonicalMapping
+                .split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        }
+        func caps(_ s: String) -> [Bool] { clean(s).split(separator: " ").map { $0.first?.isUppercase == true } }
+        let typed = clean(text), key = teencodeKey(text), typedCaps = caps(text)
+        guard !typed.isEmpty else { return nil }
+        let scored: [(AutoRule, Int)] = rules.compactMap { r in
+            let level: Int
+            let other = teencodeKey(r.trigger)
+            if clean(r.trigger) == typed { level = 0 }
+            else if normalize(clean(r.trigger)) == normalize(typed) { level = 1 }
+            else if key.isEmpty { return nil }
+            else if other == key { level = 2 }
+            else if key.count >= 5 && offByOne(other, key) { level = 3 }
+            else { return nil }
+            let capsDiff = zip(typedCaps, caps(r.trigger)).filter { $0.0 != $0.1 }.count
+            return (r, level * 1000 + capsDiff * 2 + (r.chatID == nil ? 1 : 0))
+        }
+        return scored.min { $0.1 < $1.1 }?.0
+    }
+
+    static func teencodeKey(_ s: String) -> String {
+        let short = ["ko": "khong", "k": "khong", "kh": "khong", "khg": "khong", "hong": "khong",
+                     "kbiet": "khong biet", "kobiet": "khong biet", "cx": "cung", "lm": "lam",
+                     "dc": "duoc", "e": "em", "th": "thoi", "bt": "biet", "bik": "biet",
+                     "v": "vay", "j": "gi", "r": "roi"]
+        return s.lowercased()
+            .replacingOccurrences(of: "đ", with: "d")
+            .folding(options: .diacriticInsensitive, locale: nil)
+            .split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+            .map { short[String($0)] ?? String($0) }
+            .joined(separator: " ")
+    }
+
+    static func offByOne(_ a: String, _ b: String) -> Bool {
+        let x = Array(a), y = Array(b)
+        guard abs(x.count - y.count) <= 1 else { return false }
+        var i = 0
+        while i < min(x.count, y.count) && x[i] == y[i] { i += 1 }
+        let skipX = x.count >= y.count ? 1 : 0, skipY = y.count >= x.count ? 1 : 0
+        return Array(x.dropFirst(i + skipX)) == Array(y.dropFirst(i + skipY))
+    }
+
     static func normalize(_ s: String) -> String {
         s.lowercased()
             .components(separatedBy: .whitespacesAndNewlines)
@@ -801,24 +858,23 @@ final class Store: ObservableObject {
 
     // Tốc độ gõ trung bình trên điện thoại khoảng 3–3.5 ký tự/giây
     static func typingDuration(for text: String) -> Double {
-        let seconds = Double(text.count) / 9 + 0.6
-        return min(max(seconds, 0.9), 10.0)
+        let seconds = Double(text.count) / 12 + 0.5
+        return min(max(seconds, 0.8), 7.0)
     }
 
     private func triggerReplies(chatID: UUID, userText: String, triggerID: UUID) {
         guard let c = chat(chatID) else { return }
-        let key = Store.normalize(userText)
-        let candidates = data.rules.filter {
-            $0.enabled && ($0.chatID == nil || $0.chatID == chatID) && Store.normalize($0.trigger) == key
-        }
-        guard let rule = candidates.first(where: { $0.chatID != nil }) ?? candidates.first else { return }
+        let usable = data.rules.filter { $0.enabled && ($0.chatID == nil || $0.chatID == chatID) }
+        guard let rule = Store.bestRule(usable, for: userText) else { return }
         guard let replier = rule.senderID ?? participants(c).first else { return }
         let lines = rule.replies.map { $0.trimmed }.filter { !$0.isEmpty }
         let image = rule.imageFile
         let quote = rule.quoteReply == true
         let likeToo = rule.sendLike == true
         if lines.isEmpty && image == nil && !likeToo && rule.reactEmoji == nil { return }
-        Task { @MainActor in
+        let previous = replyQueue[chatID]
+        replyQueue[chatID] = Task { @MainActor in
+            await previous?.value
             if let e = rule.reactEmoji {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
                 if let other = rule.reactTo {
@@ -846,7 +902,7 @@ final class Store: ObservableObject {
     @MainActor
     private func simulateReply(chatID: UUID, senderID: UUID, text: String, imageFile: String?,
                                replyTo: UUID?, isLike: Bool = false) async {
-        let readDelay = Double.random(in: 1.0...1.5)
+        let readDelay = Double.random(in: 0.7...1.0)
         try? await Task.sleep(nanoseconds: UInt64(readDelay * 1_000_000_000))
         markSeen(chatID)
         if !isLike {
